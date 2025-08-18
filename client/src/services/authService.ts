@@ -18,7 +18,17 @@ interface AuthResponse {
 
 const API_BASE_URL = 'http://localhost:8001';
 
+interface User {
+  id: number;
+  username: string;
+  email: string;
+  is_admin: boolean;
+  created_at: string;
+}
+
 class AuthService {
+  private currentUser: User | null = null;
+
   async login(credentials: LoginRequest): Promise<AuthResponse> {
     // Fix: Send JSON instead of FormData
     const response = await fetch(`${API_BASE_URL}/auth/login`, {
@@ -83,14 +93,43 @@ class AuthService {
     return data;
   }
 
-  logout(): void {
-    localStorage.removeItem('access_token');
+  async getCurrentUser(): Promise<User> {
+    if (this.currentUser) {
+      return this.currentUser;
+    }
+
+    const response = await fetch(`${API_BASE_URL}/auth/me`, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
+        'Content-Type': 'application/json'
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to get current user');
+    }
+
+    this.currentUser = await response.json();
+    
+    // Add null check to ensure we return User type
+    if (!this.currentUser) {
+      throw new Error('Invalid user data received');
+    }
+    
+    return this.currentUser;
   }
 
-  isAuthenticated(): boolean {
-    return !!localStorage.getItem('access_token');
+  getCurrentUserId(): number | null {
+    return this.currentUser?.id || null;
+  }
+
+  logout(): void {
+    localStorage.removeItem('access_token');
+    this.currentUser = null; // Clear cached user data
   }
 }
 
 export const authService = new AuthService();
-export type { LoginRequest, RegisterRequest, AuthResponse };
+export const getCurrentUserId = () => authService.getCurrentUserId();
+export type { LoginRequest, RegisterRequest, AuthResponse, User };

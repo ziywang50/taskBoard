@@ -153,3 +153,12 @@ async def login_user(login_data: LoginRequest, db: Session = Depends(get_db)):
     )
     
     return {"access_token": access_token, "token_type": "bearer"}
+
+@router.get("/me", response_model=User)
+async def get_current_user_info(
+    current_user: UserModel = Depends(get_current_user)
+) -> User:
+    """
+    Get current authenticated user information.
+    """
+    return current_user

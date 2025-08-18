@@ -40,7 +40,7 @@ class Task(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(Enum(TaskStatus), nullable=False, default=TaskStatus.TODO, index=True)  # 🔍 Status filtering
-    start_time = Column(DateTime(timezone=True), nullable=True)
+    start_time = Column(DateTime(timezone=False), nullable=True)
     end_time = Column(DateTime(timezone=True), nullable=True, index=True)  # 🔍 Deadline queries
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)  # 🔍 Sorting
     

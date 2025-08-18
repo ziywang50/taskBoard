@@ -51,9 +51,7 @@ class TaskUpdate(BaseModel):
     end_time: Optional[datetime] = None
     member_emails: Optional[List[EmailStr]] = None  # Updated to use emails like create
 
-class TaskStatusUpdate(BaseModel):
-    """Separate schema for status updates"""
-    status: TaskStatus  # Use enum instead of string
+# TaskStatusUpdate class removed
 
 # Task Member Schemas
 class TaskMemberBase(BaseModel):
@@ -66,6 +64,10 @@ class TaskMemberCreate(TaskMemberBase):
 class TaskMemberUpdate(BaseModel):
     role: Optional[MemberRole] = None
     status: Optional[MemberStatus] = None
+
+class TaskMemberStatusUpdate(BaseModel):
+    """Schema for updating member status only"""
+    status: MemberStatus
 
 class TaskMember(TaskMemberBase):
     task_id: int

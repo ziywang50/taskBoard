@@ -4,7 +4,7 @@ export interface Task {
   title: string;
   description?: string;
   status: 'todo' | 'inprogress' | 'end' | 'pastDue';
-  start_time?: string;
+  start_time: string;
   end_time?: string;
   created_at: string;
   members?: TaskMember[];
@@ -36,8 +36,18 @@ export interface TaskNote {
   };
 }
 
+// New interface for task creation
+export interface CreateTaskData {
+  title: string;
+  description?: string;
+  start_time: string;
+  end_time?: string;
+  member_emails: string[];
+}
+
+const API_BASE_URL = 'http://localhost:8001';
+
 class TaskService {
-  private baseURL = 'http://localhost:8001';
 
   private getAuthHeaders() {
     const token = localStorage.getItem('access_token');
@@ -48,7 +58,7 @@ class TaskService {
   }
 
   async getMyTasks(): Promise<Task[]> {
-    const response = await fetch(`${this.baseURL}/tasks/my-tasks`, {
+    const response = await fetch(`${API_BASE_URL}/tasks/my-tasks`, {
       method: 'GET',
       headers: this.getAuthHeaders(),
     });
@@ -59,6 +69,160 @@ class TaskService {
 
     return response.json();
   }
+
+  async createTask(taskData: CreateTaskData): Promise<Task> {
+    const response = await fetch(`${API_BASE_URL}/tasks/create`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify(taskData),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.detail || 'Failed to create task');
+    }
+
+    return response.json();
+  }
+
+  async deleteTask(taskId: number): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/tasks/delete/${taskId}`, {
+      method: 'DELETE',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to delete task');
+    }
+  }
+
+  async updateMemberStatus(taskId: number, status: string): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/member-status`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+      },
+      body: JSON.stringify({ status })
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to update member status');
+    }
+  }
+
+  async getTasksByStatus(taskStatus: 'todo' | 'inprogress' | 'end' | 'pastdue'): Promise<Task[]> {
+    const response = await fetch(`${API_BASE_URL}/tasks/by-status/${taskStatus}`, {
+      method: 'GET',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to fetch tasks by status');
+    }
+
+    return response.json();
+  }
+
+  async getTasksByMemberStatus(memberStatus: 'incomplete' | 'inprogress' | 'completed'): Promise<Task[]> {
+    const response = await fetch(`${API_BASE_URL}/tasks/by-my-status/${memberStatus}`, {
+      method: 'GET',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to fetch tasks by member status');
+    }
+
+    return response.json();
+  }
+
+  async getAllTasksByStatus(): Promise<{[key: string]: Task[]}> {
+    const statuses = ['todo', 'inprogress', 'end', 'pastdue'] as const;
+    const results: {[key: string]: Task[]} = {};
+    
+    await Promise.all(
+      statuses.map(async (status) => {
+        try {
+          results[status] = await this.getTasksByStatus(status);
+        } catch (error) {
+          console.error(`Failed to fetch tasks for status ${status}:`, error);
+          results[status] = [];
+        }
+      })
+    );
+    
+    return results;
+  }
+
+  async getAllTasksByMemberStatus(): Promise<{[key: string]: Task[]}> {
+    const statuses = ['incomplete', 'inprogress', 'completed'] as const;
+    const results: {[key: string]: Task[]} = {};
+    
+    await Promise.all(
+      statuses.map(async (status) => {
+        try {
+          results[status] = await this.getTasksByMemberStatus(status);
+        } catch (error) {
+          console.error(`Failed to fetch tasks for member status ${status}:`, error);
+          results[status] = [];
+        }
+      })
+    );
+    
+    return results;
+  }
+
+  // Add method to update task status (for team leaders/admins)
+  async updateTaskStatus(taskId: number, status: 'todo' | 'inprogress' | 'end' | 'pastdue'): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/tasks/update/${taskId}`, {
+      method: 'PUT',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify({ status })
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to update task status');
+    }
+  }
+
+  async updateTask(taskId: number, updateData: {
+    title?: string;
+    description?: string;
+    start_time?: string | null;
+    end_time?: string | null;
+    member_emails?: string[];
+  }): Promise<Task> {
+    const response = await fetch(`${API_BASE_URL}/tasks/update/${taskId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+      },
+      body: JSON.stringify(updateData)
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to update task');
+    }
+
+    return response.json();
+  }
+
+  // Add the canEditTask method here
+  async canEditTask(taskId: number): Promise<{can_edit: boolean, reason: string}> {
+    const response = await fetch(`${API_BASE_URL}/tasks/can-edit/${taskId}`, {
+      method: 'GET',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to check edit permissions');
+    }
+
+    return response.json();
+  }
 }
 
 export const taskService = new TaskService();
+export const getTasks = () => taskService.getMyTasks();
