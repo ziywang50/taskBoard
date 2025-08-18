@@ -11,6 +11,7 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     password: str
+    is_admin: Optional[bool] = False
 
 class UserUpdate(BaseModel):
     username: Optional[str] = None
@@ -32,20 +33,27 @@ class TaskBase(BaseModel):
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
 
-class TaskCreate(TaskBase):
+class TaskCreate(BaseModel):
+    """Create endpoint accepts only 5 parameters"""
     title: str
     description: Optional[str] = None
-    status: TaskStatus = TaskStatus.TODO
-    start_time: Optional[datetime] = None
-    end_time: Optional[datetime] = None  # Added back for task creation
-    member_emails: Optional[List[EmailStr]] = []  # New field for member emails
-
-class TaskUpdate(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
-    status: Optional[TaskStatus] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
+    member_emails: Optional[List[EmailStr]] = []
+    # status is NOT included - will default to TODO in backend
+
+# Task Update Schemas
+class TaskUpdate(BaseModel):
+    """General task update schema"""
+    title: Optional[str] = None
+    description: Optional[str] = None
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    member_emails: Optional[List[EmailStr]] = None  # Updated to use emails like create
+
+class TaskStatusUpdate(BaseModel):
+    """Separate schema for status updates"""
+    status: TaskStatus  # Use enum instead of string
 
 # Task Member Schemas
 class TaskMemberBase(BaseModel):

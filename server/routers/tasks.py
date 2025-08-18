@@ -12,6 +12,8 @@ from models import Task as TaskModel, TaskMember as TaskMemberModel, User as Use
 from schemas import TaskCreate, Task
 from routers.auth import get_current_user
 from models import MemberRole, MemberStatus
+from schemas import TaskCreate, Task, TaskUpdate, TaskStatusUpdate
+from models import TaskStatus
 
 # Create router
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
@@ -97,22 +99,23 @@ async def create_task(
     db.commit()
     db.refresh(db_task)
     
-    # Redis operations
+    # Redis operations - only caching and pub/sub
     try:
-        # Add task_id to tasks:todo set
-        redis_client.sadd('tasks:todo', db_task.id)
+        # Cache the task object for quick retrieval
+        task_dict = {
+            "id": db_task.id,
+            "title": db_task.title,
+            "description": db_task.description,
+            "status": db_task.status.value,
+            "start_time": db_task.start_time.isoformat() if db_task.start_time else None,
+            "end_time": db_task.end_time.isoformat() if db_task.end_time else None,
+            "created_at": db_task.created_at.isoformat(),
+            "action": "created",
+            "created_by": current_user.username
+        }
         
-        # Update task:user:{user_id} hash for ALL task members (creator + assigned members)
-        # First, add the task creator (team leader)
-        redis_client.hset(f'task:user:{current_user.id}', db_task.id, 'todo')
-        
-        # Then, add all assigned members from member_emails
-        if task_data.member_emails:
-            for member_email in task_data.member_emails:
-                # Get user_id for this email (we already validated these exist above)
-                member_user = db.query(UserModel).filter(UserModel.email == member_email).first()
-                if member_user:
-                    redis_client.hset(f'task:user:{member_user.id}', db_task.id, 'todo')
+        # Cache task for 1 hour
+        redis_client.setex(f"task:{db_task.id}", 3600, json.dumps(task_dict))
         
         # Publish task_created event to tasks:updates Pub/Sub
         # Include all affected users in the event
@@ -182,23 +185,15 @@ async def delete_task(
     db.delete(task)
     db.commit()
     
-    # Redis cleanup operations
+    # Redis cleanup operations - only pub/sub for real-time updates
     try:
-        # Remove task_id from the appropriate status set
-        redis_client.srem(f'tasks:{current_task_status}', task_id)
-        
-        # Remove from all affected users' task hashes
-        for member in task_members:
-            redis_client.hdel(f'task:user:{member.user_id}', task_id)
-        
-        # Publish task_deleted event to tasks:updates Pub/Sub
+        # Publish task_deleted event to task_updates Pub/Sub
         event_data = {
             'event': 'task_deleted',
             'task_id': task_id,
-            'previous_status': current_task_status,
             'affected_users': [member.user_id for member in task_members]
         }
-        redis_client.publish('tasks:updates', json.dumps(event_data))
+        redis_client.publish('task_updates', json.dumps(event_data))
         
     except Exception as e:
         # Log Redis error but don't fail the request
@@ -213,34 +208,145 @@ async def get_my_tasks(
     db: Session = Depends(get_db)
 ) -> List[Task]:
     """
-    Get all tasks for the current user using Redis for fast lookup + DB for complete data.
+    Get all tasks for the current user where they are a member (either user or team leader).
     """
+    # Query tasks where user is a member (any role: MEMBER or TEAM_LEADER)
+    tasks = db.query(TaskModel).join(
+        TaskMemberModel, TaskModel.id == TaskMemberModel.task_id
+    ).filter(
+        TaskMemberModel.user_id == current_user.id
+    ).all()
+    
+    return tasks
+
+@router.put("/update/{task_id}", response_model=Task)
+async def update_task(
+    task_id: int,
+    task_data: TaskUpdate,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> Task:
+    """
+    Update task details (title, description, times, members)
+    """
+    # Get the task
+    task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+    
+    # Check if user is a member or team leader of this task
+    task_member = db.query(TaskMemberModel).filter(
+        and_(
+            TaskMemberModel.task_id == task_id,
+            TaskMemberModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not task_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a member of this task"
+        )
+    
+    # Only team leaders can update task details
+    if task_member.role != MemberRole.TEAM_LEADER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only team leaders can update task details"
+        )
+    
+    # Validate time constraints
+    start_time = task_data.start_time if task_data.start_time is not None else task.start_time
+    end_time = task_data.end_time if task_data.end_time is not None else task.end_time
+    
+    if start_time and end_time and end_time < start_time:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="End time cannot be before start time"
+        )
+    
+    # Update task fields
+    if task_data.title is not None:
+        task.title = task_data.title
+    if task_data.description is not None:
+        task.description = task_data.description
+    if task_data.start_time is not None:
+        task.start_time = task_data.start_time
+    if task_data.end_time is not None:
+        task.end_time = task_data.end_time
+    
+    # Handle member updates
+    if task_data.member_emails is not None:
+        # Remove existing members (except team leader)
+        db.query(TaskMemberModel).filter(
+            and_(
+                TaskMemberModel.task_id == task_id,
+                TaskMemberModel.role != MemberRole.TEAM_LEADER
+            )
+        ).delete()
+        
+        # Add new members
+        for email in task_data.member_emails:
+            if email == current_user.email:
+                continue  # Skip team leader
+            
+            user = db.query(UserModel).filter(UserModel.email == email).first()
+            if not user:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"User with email {email} not found"
+                )
+            
+            # Add as member
+            new_member = TaskMemberModel(
+                task_id=task_id,
+                user_id=user.id,
+                role=MemberRole.MEMBER,
+                status=MemberStatus.INCOMPLETE
+            )
+            db.add(new_member)
+    
+    db.commit()
+    db.refresh(task)
+    
+    # Update Redis
     try:
-        # Fast Redis lookup to get user's task IDs
-        user_task_data = redis_client.hgetall(f'task:user:{current_user.id}')
+        # Create task data for caching and pub/sub
+        task_dict = {
+            "id": task.id,
+            "title": task.title,
+            "description": task.description,
+            "status": task.status.value,
+            "start_time": task.start_time.isoformat() if task.start_time else None,
+            "end_time": task.end_time.isoformat() if task.end_time else None,
+            "created_at": task.created_at.isoformat(),
+            "action": "updated",
+            "updated_by": current_user.username
+        }
         
-        if not user_task_data:
-            return []  # No tasks found in Redis
+        # Cache the task object (1 hour expiry)
+        redis_client.setex(f"task:{task.id}", 3600, json.dumps(task_dict))
         
-        # Extract task IDs
-        task_ids = [int(task_id) for task_id in user_task_data.keys()]
+        # Publish task update event for real-time updates
+        affected_users = [current_user.id]
+        if task_data.member_emails:
+            for member_email in task_data.member_emails:
+                member_user = db.query(UserModel).filter(UserModel.email == member_email).first()
+                if member_user:
+                    affected_users.append(member_user.id)
         
-        # Get complete task details from DB with relationships
-        tasks = db.query(TaskModel).filter(
-            TaskModel.id.in_(task_ids)
-        ).all()
-        
-        return tasks
+        event_data = {
+            'event': 'task_updated',
+            'task': task_dict,
+            'affected_users': affected_users
+        }
+        redis_client.publish('task_updates', json.dumps(event_data))
         
     except Exception as e:
-        # Fallback to DB-only if Redis fails
-        print(f"Redis error in get_my_tasks, falling back to DB: {e}")
-        
-        # DB fallback: get tasks where user is a member
-        tasks = db.query(TaskModel).join(
-            TaskMemberModel, TaskModel.id == TaskMemberModel.task_id
-        ).filter(
-            TaskMemberModel.user_id == current_user.id
-        ).all()
-        
-        return tasks
+        # Log Redis error but don't fail the request
+        print(f"Redis error in update_task: {e}")
+    
+    return task
