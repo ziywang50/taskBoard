@@ -203,16 +203,15 @@ const TaskBoard: React.FC = () => {
         case 'todo': return 'To Do';
         case 'inprogress': return 'In Progress';
         case 'end': return 'Completed';
-        case 'pastdue': return 'Past Due';
+        case 'pastDue': return 'Past Due';
         default: return status;
       }
     }
   };
-
   const getStatusColumns = (mode: ViewMode) => {
     return mode === 'member' 
       ? ['incomplete', 'inprogress', 'completed']
-      : ['todo', 'inprogress', 'end', 'pastdue'];
+      : ['todo', 'inprogress', 'end', 'pastDue'];
   };
 
   const getCurrentTasks = (status: string) => {

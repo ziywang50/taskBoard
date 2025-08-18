@@ -208,6 +208,26 @@ async def get_tasks_by_status(
     Get all tasks filtered by TaskStatus (todo, inprogress, end, pastdue)
     where the current user is a member.
     """
+    # First, update any past due tasks
+    from datetime import datetime, timezone
+    
+    # Get all user's tasks that might be past due
+    user_tasks = db.query(TaskModel).join(
+        TaskMemberModel, TaskModel.id == TaskMemberModel.task_id
+    ).filter(TaskMemberModel.user_id == current_user.id).all()
+    
+    # Update status for any past due tasks
+    updated_tasks = []
+    for task in user_tasks:
+        new_status = calculate_task_status(task, db)
+        if new_status != task.status:
+            task.status = new_status
+            updated_tasks.append(task)
+    
+    if updated_tasks:
+        db.commit()
+    
+    # Now fetch tasks with the requested status
     tasks = db.query(TaskModel).join(
         TaskMemberModel, TaskModel.id == TaskMemberModel.task_id
     ).filter(

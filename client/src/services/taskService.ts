@@ -120,7 +120,7 @@ class TaskService {
     }
   }
 
-  async getTasksByStatus(taskStatus: 'todo' | 'inprogress' | 'end' | 'pastdue'): Promise<Task[]> {
+  async getTasksByStatus(taskStatus: 'todo' | 'inprogress' | 'end' | 'pastDue'): Promise<Task[]> {
     const response = await fetch(`${API_BASE_URL}/tasks/by-status/${taskStatus}`, {
       method: 'GET',
       headers: this.getAuthHeaders(),
@@ -147,7 +147,7 @@ class TaskService {
   }
 
   async getAllTasksByStatus(): Promise<{[key: string]: Task[]}> {
-    const statuses = ['todo', 'inprogress', 'end', 'pastdue'] as const;
+    const statuses = ['todo', 'inprogress', 'end', 'pastDue'] as const;
     const results: {[key: string]: Task[]} = {};
     
     await Promise.all(
@@ -183,7 +183,7 @@ class TaskService {
   }
 
   // Add method to update task status (for team leaders/admins)
-  async updateTaskStatus(taskId: number, status: 'todo' | 'inprogress' | 'end' | 'pastdue'): Promise<void> {
+  async updateTaskStatus(taskId: number, status: 'todo' | 'inprogress' | 'end' | 'pastDue'): Promise<void> {
     const response = await fetch(`${API_BASE_URL}/tasks/update/${taskId}`, {
       method: 'PUT',
       headers: this.getAuthHeaders(),
