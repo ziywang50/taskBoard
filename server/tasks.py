@@ -193,5 +193,4 @@ def check_past_due_tasks(db: Session, redis_client: Redis):
 
 # Remove the old update_task_status endpoint
 # (The entire function from lines 356-458 should be deleted)
-
 # ... existing code ...

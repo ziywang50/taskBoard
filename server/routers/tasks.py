@@ -378,9 +378,15 @@ async def update_task(
 # Helper function to calculate task status based on member statuses
 def calculate_task_status(task: TaskModel, db: Session) -> TaskStatus:
     """
-    Calculate task status based on member statuses:
-    - END: All members are COMPLETED
-    - INPROGRESS: At least one member is INPROGRESS or COMPLETED
+    Calculate task status based on member statuses and due date.
+    
+    @param task: The task model instance to calculate status for
+    @param db: Database session for querying related data
+    @return: Calculated TaskStatus enum value
+    
+    Status calculation logic:
+    - COMPLETED: All members are COMPLETE
+    - INPROGRESS: At least one member is INPROGRESS or COMPLETE
     - TODO: All members are INCOMPLETE
     - PASTDUE: Past due date and still in TODO or INPROGRESS
     """
@@ -423,6 +429,13 @@ async def update_member_status(
     """
     Update the current user's status for a specific task.
     Task status will be automatically calculated based on all member statuses.
+    
+    @param task_id: The ID of the task to update member status for
+    @param status_data: TaskMemberStatusUpdate schema containing the new status
+    @param db: Database session dependency
+    @param current_user: Current authenticated user from JWT token
+    @return: Updated Task model with recalculated status
+    @raises HTTPException: 404 if task not found, 403 if user not a member, 500 on database error
     """
     # Get the task
     task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
@@ -478,6 +491,14 @@ def check_past_due_tasks(db: Session):
     """
     Background job to check and update past due tasks.
     This should be called periodically (e.g., every hour).
+    
+    @param db: Database session for querying and updating tasks
+    @return: Number of tasks that were updated to PASTDUE status
+    
+    Process:
+    1. Find all tasks past their due date but not marked as PASTDUE
+    2. Recalculate status for each task
+    3. Update database and notify affected users via WebSocket
     """
     from datetime import datetime
     
@@ -501,7 +522,6 @@ def check_past_due_tasks(db: Session):
         try:
             db.commit()
             
-            # Update Redis cache and notify users for each updated task
             for task in updated_tasks:
                 db.refresh(task)
                         

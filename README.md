@@ -34,6 +34,8 @@ npm install
 npm start
 ```
 
+The frontend will be available at: **http://localhost:3000**
+
 ### Database
 PostgreSQL will be automatically set up through Docker Compose.
 
