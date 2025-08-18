@@ -33,12 +33,12 @@ class TaskBase(BaseModel):
     end_time: Optional[datetime] = None
 
 class TaskCreate(TaskBase):
-    # Remove end_time from here since it shouldn't be set during creation
     title: str
     description: Optional[str] = None
     status: TaskStatus = TaskStatus.TODO
     start_time: Optional[datetime] = None
-    # end_time removed - will be set automatically when task is completed
+    end_time: Optional[datetime] = None  # Added back for task creation
+    member_emails: Optional[List[EmailStr]] = []  # New field for member emails
 
 class TaskUpdate(BaseModel):
     title: Optional[str] = None

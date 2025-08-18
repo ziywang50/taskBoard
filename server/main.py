@@ -1,5 +1,6 @@
 import os
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from database import engine, Base
 from routers import auth, tasks
@@ -19,9 +20,18 @@ app = FastAPI(
     redoc_url="/redoc"  # ReDoc URL (alternative documentation)
 )
 
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # React dev server
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Include routers
-app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
-app.include_router(tasks.router, prefix="/tasks", tags=["Tasks"])
+app.include_router(auth.router, tags=["Authentication"])
+app.include_router(tasks.router, tags=["Tasks"])  # Remove prefix="/tasks" here
 
 @app.get("/", tags=["Root"])
 async def root():

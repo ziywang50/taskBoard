@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -9,7 +9,7 @@ import os
 
 from database import get_db
 from models import User as UserModel
-from schemas import UserCreate, User, Token, LoginRequest  # Add LoginRequest
+from schemas import UserCreate, User, Token, LoginRequest
 
 # Security configuration
 SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-here")
@@ -19,8 +19,8 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 30
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# OAuth2 scheme
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+# HTTPBearer for Swagger UI - this makes the "Authorize" button appear
+security = HTTPBearer()
 
 # Create router
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -56,28 +56,37 @@ def get_user_by_username(db: Session, username: str) -> Optional[UserModel]:
 def authenticate_user(db: Session, email: str, password: str) -> Optional[UserModel]:
     """Authenticate user with email and password."""
     user = get_user_by_email(db, email)
-    if not user or not verify_password(password, user.password):  # Changed from user.password_hash
+    if not user:
+        return None
+    if not verify_password(password, user.password):  # Changed from user.hashed_password
         return None
     return user
 
-async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    """Get current authenticated user from JWT token."""
+# Replace your current get_current_user with this:
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+    """
+    Get current user from Authorization header using HTTPBearer.
+    """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
+        detail="Authorization header missing or invalid",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    
     try:
+        # Extract token from credentials
+        token = credentials.credentials
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
+        email: str = payload.get("sub")
+        if email is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
     
-    user = get_user_by_username(db, username=username)
+    user = get_user_by_email(db, email=email)
     if user is None:
         raise credentials_exception
+    
     return user
 
 # ONLY 2 ENDPOINTS - Keep it simple!
@@ -105,14 +114,12 @@ async def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
             detail="Username already taken"
         )
     
-    # Create new user
-    hashed_password = get_password_hash(user_data.password)
+    # Create new user with hashed password
     db_user = UserModel(
         username=user_data.username,
         email=user_data.email,
-        password=hashed_password,
-        is_admin=user_data.is_admin
-        # No created_at - let the database set it automatically!
+        password=get_password_hash(user_data.password),
+        is_admin=getattr(user_data, 'is_admin', False)
     )
     
     db.add(db_user)
@@ -142,7 +149,7 @@ async def login_user(login_data: LoginRequest, db: Session = Depends(get_db)):
     
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
+        data={"sub": user.email}, expires_delta=access_token_expires  # Changed from user.username to user.email
     )
     
     return {"access_token": access_token, "token_type": "bearer"}
