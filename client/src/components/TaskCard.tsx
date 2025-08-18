@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Task, taskService } from '../services/taskService';
-
+import { Task, taskService, TaskNote, CreateTaskNoteData, UpdateTaskNoteData } from '../services/taskService';
+import { authService } from '../services/authService';
 type ViewMode = 'member' | 'task';
 
 interface TaskCardProps {
@@ -18,15 +18,45 @@ const TaskCard: React.FC<TaskCardProps> = ({
   onTaskUpdate,
   viewMode 
 }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
   const [showEditForm, setShowEditForm] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
   const [checkingPermissions, setCheckingPermissions] = useState(true);
+  
+  // Note management state
+  const [notes, setNotes] = useState<TaskNote[]>([]);
+  const [noteText, setNoteText] = useState('');
+  const [editingNote, setEditingNote] = useState(false);
+  const [loadingNotes, setLoadingNotes] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<number>(0);
+  
   const [editData, setEditData] = useState({
     title: task.title,
     description: task.description || '',
     start_time: task.start_time ? new Date(task.start_time).toISOString().slice(0, 16) : '',
     end_time: task.end_time ? new Date(task.end_time).toISOString().slice(0, 16) : ''
   });
+
+  // Get current user ID when component mounts
+  useEffect(() => {
+    const fetchUserId = async () => {
+      try {
+        const user = await authService.getCurrentUser();
+        setCurrentUserId(user.id);
+      } catch (error) {
+        console.error('Failed to get current user:', error);
+        setCurrentUserId(0);
+      }
+    };
+    fetchUserId();
+  }, []);
+
+  // Load notes when expanded
+  useEffect(() => {
+    if (isExpanded) {
+      loadNotes();
+    }
+  }, [isExpanded]);
 
   // Add permission check when component mounts
   useEffect(() => {
@@ -45,6 +75,78 @@ const TaskCard: React.FC<TaskCardProps> = ({
 
     checkPermissions();
   }, [task.id, viewMode, onTaskUpdate]);
+
+  const loadNotes = async () => {
+    try {
+      setLoadingNotes(true);
+      const taskNotes = await taskService.getTaskNotes(task.id);
+      setNotes(taskNotes);
+      
+      // Set current user's note if exists
+      const userNote = taskNotes.find(note => note.user_id === currentUserId);
+      if (userNote) {
+        setNoteText(userNote.text);
+      }
+    } catch (error) {
+      console.error('Failed to load notes:', error);
+    } finally {
+      setLoadingNotes(false);
+    }
+  };
+
+  const handleSaveNote = async () => {
+    if (!noteText.trim()) return;
+    
+    try {
+      const userNote = notes.find(note => note.user_id === currentUserId);
+      
+      let updatedNote: TaskNote;
+      if (userNote) {
+        // Update existing note
+        updatedNote = await taskService.updateTaskNote(task.id, { text: noteText });
+      } else {
+        // Create new note
+        updatedNote = await taskService.createTaskNote(task.id, { text: noteText });
+      }
+      
+      // Update the notes array with the new/updated note
+      if (userNote) {
+        // Update existing note in the array
+        setNotes(prevNotes => 
+          prevNotes.map(note => 
+            note.user_id === currentUserId ? updatedNote : note
+          )
+        );
+      } else {
+        // Add new note to the array
+        setNotes(prevNotes => [...prevNotes, updatedNote]);
+      }
+      
+      setEditingNote(false);
+    } catch (error) {
+      console.error('Failed to save note:', error);
+    }
+  };
+
+  const handleDeleteNote = async () => {
+    if (!window.confirm('Are you sure you want to delete your note?')) return;
+    
+    try {
+      await taskService.deleteTaskNote(task.id);
+      
+      // Remove the user's note from the local state immediately
+      setNotes(prevNotes => prevNotes.filter(note => note.user_id !== currentUserId));
+      
+      // Clear the note text and exit editing mode
+      setNoteText('');
+      setEditingNote(false);
+      
+      // Don't need to call loadNotes() since we're updating the state directly
+    } catch (error) {
+      console.error('Failed to delete note:', error);
+      alert('Failed to delete note');
+    }
+  };
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString();
@@ -78,10 +180,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
   };
 
   const getCurrentMemberStatus = () => {
-    // Find current user's member status from task.members
-    const currentMember = task.members?.find(member => 
-      member.user
-    );
+    const currentMember = task.members?.find(member => member.user);
     return currentMember?.status || 'incomplete';
   };
 
@@ -107,6 +206,64 @@ const TaskCard: React.FC<TaskCardProps> = ({
             </button>
           ))}
         </div>
+      </div>
+    );
+  };
+
+  const renderNotesSection = () => {
+    const userNote = notes.find(note => note.user_id === currentUserId);
+    
+    return (
+      <div className="notes-section">
+        <h5>My Notes</h5>
+        {loadingNotes ? (
+          <p>Loading notes...</p>
+        ) : (
+          <div>
+            {editingNote ? (
+              <div className="note-editor">
+                <textarea
+                  value={noteText}
+                  onChange={(e) => setNoteText(e.target.value)}
+                  placeholder="Add your note..."
+                  rows={3}
+                  className="note-textarea"
+                />
+                <div className="note-actions">
+                  <button onClick={handleSaveNote} className="save-note-btn">
+                    Save Note
+                  </button>
+                  <button onClick={() => setEditingNote(false)} className="cancel-note-btn">
+                    Cancel
+                  </button>
+                  {userNote && (
+                    <button onClick={handleDeleteNote} className="delete-note-btn">
+                      Delete
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="note-display">
+                {userNote ? (
+                  <div>
+                    <p className="note-text">{userNote.text}</p>
+                    <button onClick={() => {
+                      setNoteText(userNote.text);
+                      setEditingNote(true);
+                    }} className="edit-note-btn">
+                      Edit Note
+                    </button>
+                  </div>
+                ) : (
+                  <button onClick={() => setEditingNote(true)} className="add-note-btn">
+                    + Add Note
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -158,21 +315,17 @@ const TaskCard: React.FC<TaskCardProps> = ({
   );
 
   return (
-    <div className="task-card">
-      <div className="task-header">
-        <h4 className="task-title">{task.title}</h4>
-        <div className="task-actions">
-          {/* Updated edit button with permission check */}
-          {viewMode === 'task' && onTaskUpdate && canEdit && !checkingPermissions && (
-            <button 
-              className="edit-button" 
-              onClick={() => setShowEditForm(!showEditForm)}
-              aria-label="Edit task (Team Leader/Admin)"
-              title="Edit Task (Team Leader/Admin only)"
-            >
-              ✏️
-            </button>
-          )}
+    <div className={`task-card ${isExpanded ? 'expanded' : 'collapsed'}`}>
+      {/* Collapsed view - only title and ID */}
+      <div 
+        className="task-header clickable" 
+        onClick={() => setIsExpanded(!isExpanded)}
+      >
+        <div className="task-summary">
+          <h4 className="task-title">#{task.id} - {task.title}</h4>
+          <span className="expand-icon">{isExpanded ? '▼' : '▶'}</span>
+        </div>
+        <div className="task-actions" onClick={(e) => e.stopPropagation()}>
           <button 
             className="delete-button" 
             onClick={handleDelete}
@@ -183,38 +336,59 @@ const TaskCard: React.FC<TaskCardProps> = ({
         </div>
       </div>
       
-      {showEditForm ? renderEditForm() : (
-        <>
-          {task.description && (
-            <p className="task-description">{task.description}</p>
+      {/* Expanded view - full details */}
+      {isExpanded && (
+        <div className="task-content">
+          {showEditForm ? renderEditForm() : (
+            <>
+              {task.description && (
+                <p className="task-description">{task.description}</p>
+              )}
+              <div className="task-details">
+                {task.start_time && (
+                  <div className="task-date">
+                    <strong>Start:</strong> {formatDate(task.start_time)}
+                  </div>
+                )}
+                {task.end_time && (
+                  <div className="task-date">
+                    <strong>Due:</strong> {formatDate(task.end_time)}
+                  </div>
+                )}
+                {task.members && task.members.length > 0 && (
+                  <div className="task-members">
+                    <strong>Members:</strong> {task.members.length}
+                  </div>
+                )}
+              </div>
+              
+              {/* Task actions */}
+              <div className="task-actions-expanded">
+                {viewMode === 'task' && onTaskUpdate && canEdit && !checkingPermissions && (
+                  <button 
+                    className="edit-button" 
+                    onClick={() => setShowEditForm(!showEditForm)}
+                    title="Edit Task (Team Leader/Admin only)"
+                  >
+                    ✏️ Edit Task
+                  </button>
+                )}
+              </div>
+              
+              {/* Member status buttons in member view */}
+              {viewMode === 'member' && onMemberStatusUpdate && renderMemberStatusButtons()}
+              
+              {/* Notes section */}
+              {renderNotesSection()}
+              
+              <div className="task-footer">
+                <small className="task-date">
+                  Created: {formatDate(task.created_at)}
+                </small>
+              </div>
+            </>
           )}
-          <div className="task-details">
-            {task.start_time && (
-              <div className="task-date">
-                <strong>Start:</strong> {formatDate(task.start_time)}
-              </div>
-            )}
-            {task.end_time && (
-              <div className="task-date">
-                <strong>Due:</strong> {formatDate(task.end_time)}
-              </div>
-            )}
-            {task.members && task.members.length > 0 && (
-              <div className="task-members">
-                <strong>Members:</strong> {task.members.length}
-              </div>
-            )}
-          </div>
-          
-          {/* Only show member status buttons in member view */}
-          {viewMode === 'member' && onMemberStatusUpdate && renderMemberStatusButtons()}
-          
-          <div className="task-footer">
-            <small className="task-date">
-              Created: {formatDate(task.created_at)}
-            </small>
-          </div>
-        </>
+        </div>
       )}
     </div>
   );

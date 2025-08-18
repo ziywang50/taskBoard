@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from database import engine, Base
-from routers import auth, tasks
+from routers import auth, tasks, websocket
 
 # Load environment variables from .env file
 load_dotenv()
@@ -31,7 +31,8 @@ app.add_middleware(
 
 # Include routers
 app.include_router(auth.router, tags=["Authentication"])
-app.include_router(tasks.router, tags=["Tasks"])  # Remove prefix="/tasks" here
+app.include_router(tasks.router, tags=["Tasks"])
+app.include_router(websocket.router, tags=["WebSocket"])
 
 @app.get("/", tags=["Root"])
 async def root():

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Task, taskService, CreateTaskData } from '../services/taskService';
 import TaskCard from '../components/TaskCard';
+import { useWebSocket } from '../contexts/WebSocketContext';
 import './TaskBoard.css';
 
 type ViewMode = 'member' | 'task';
@@ -14,14 +15,106 @@ const TaskBoard: React.FC = () => {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   
+  // WebSocket integration
+  const { isConnected, on, off } = useWebSocket();
+  
   // Simplified form state - no member management
+  // Add this new state near the other useState declarations (around line 16)
+  const [memberEmailsInput, setMemberEmailsInput] = useState('');
+
+  // Update the newTask initialization to remove member_emails from direct input
   const [newTask, setNewTask] = useState<CreateTaskData>({
     title: '',
     description: '',
     start_time: '',
     end_time: '',
-    member_emails: [] // Keep empty for now
+    member_emails: []
   });
+
+  // WebSocket event handlers
+  const handleTaskUpdate = useCallback((data: any) => {
+    const { update_type, task_id, data: taskData } = data;
+    
+    switch (update_type) {
+      case 'created':
+        // Refresh data to get the new task
+        fetchData();
+        break;
+        
+      case 'updated':
+        // Update existing task in both views
+        updateTaskInState(taskData);
+        break;
+        
+      case 'deleted':
+        // Remove task from both views
+        removeTaskFromState(task_id);
+        break;
+        
+      case 'member_status_changed':
+        // Refresh data to reflect status changes
+        fetchData();
+        break;
+        
+      default:
+        console.log('Unknown task update type:', update_type);
+    }
+  }, []);
+
+  const updateTaskInState = (updatedTask: Task) => {
+    // Update in task status view
+    setTasksByStatus(prev => {
+      const newState = { ...prev };
+      Object.keys(newState).forEach(status => {
+        newState[status] = newState[status].map(task => 
+          task.id === updatedTask.id ? updatedTask : task
+        );
+      });
+      return newState;
+    });
+
+    // Update in member status view
+    setTasksByMemberStatus(prev => {
+      const newState = { ...prev };
+      Object.keys(newState).forEach(status => {
+        newState[status] = newState[status].map(task => 
+          task.id === updatedTask.id ? updatedTask : task
+        );
+      });
+      return newState;
+    });
+  };
+
+  const removeTaskFromState = (taskId: number) => {
+    // Remove from task status view
+    setTasksByStatus(prev => {
+      const newState = { ...prev };
+      Object.keys(newState).forEach(status => {
+        newState[status] = newState[status].filter(task => task.id !== taskId);
+      });
+      return newState;
+    });
+
+    // Remove from member status view
+    setTasksByMemberStatus(prev => {
+      const newState = { ...prev };
+      Object.keys(newState).forEach(status => {
+        newState[status] = newState[status].filter(task => task.id !== taskId);
+      });
+      return newState;
+    });
+  };
+
+  // Set up WebSocket listeners
+  useEffect(() => {
+    if (isConnected) {
+      on('task_update', handleTaskUpdate);
+      
+      return () => {
+        off('task_update', handleTaskUpdate);
+      };
+    }
+  }, [isConnected, handleTaskUpdate, on, off]);
 
   useEffect(() => {
     fetchData();
@@ -59,7 +152,7 @@ const TaskBoard: React.FC = () => {
       
       await taskService.createTask(newTask);
       
-      // Reset form and refresh
+      // Reset form and close it
       setNewTask({
         title: '',
         description: '',
@@ -68,7 +161,9 @@ const TaskBoard: React.FC = () => {
         member_emails: []
       });
       setShowCreateForm(false);
-      fetchData();
+      
+      // Note: We don't need to call fetchData() here anymore
+      // The WebSocket will handle the live update when the task is created
     } catch (err: any) {
       setFormError(err.message || 'Failed to create task');
       console.error('Error creating task:', err);
@@ -78,7 +173,7 @@ const TaskBoard: React.FC = () => {
   const handleDeleteTask = async (taskId: number) => {
     try {
       await taskService.deleteTask(taskId);
-      fetchData();
+      // Note: WebSocket will handle the live update
     } catch (err) {
       console.error('Error deleting task:', err);
       alert('Failed to delete task');
@@ -88,20 +183,10 @@ const TaskBoard: React.FC = () => {
   const handleMemberStatusUpdate = async (taskId: number, status: string) => {
     try {
       await taskService.updateMemberStatus(taskId, status);
-      fetchData();
+      // Note: WebSocket will handle the live update
     } catch (err) {
       console.error('Error updating member status:', err);
       alert('Failed to update member status');
-    }
-  };
-
-  const handleTaskStatusUpdate = async (taskId: number, status: 'todo' | 'inprogress' | 'end' | 'pastdue') => {
-    try {
-      await taskService.updateTaskStatus(taskId, status);
-      fetchData();
-    } catch (err) {
-      console.error('Error updating task status:', err);
-      alert('Failed to update task status');
     }
   };
 
@@ -138,11 +223,10 @@ const TaskBoard: React.FC = () => {
     }
   };
 
-  const handleTaskUpdate = async (taskId: number, updateData: any) => {
+  const handleTaskEdit = async (taskId: number, updateData: any) => {
     try {
       await taskService.updateTask(taskId, updateData);
-      // Refresh data after update
-      await fetchData();
+      // Note: WebSocket will handle the live update
     } catch (error) {
       console.error('Error updating task:', error);
       setError('Failed to update task');
@@ -157,31 +241,40 @@ const TaskBoard: React.FC = () => {
     return <div className="error">{error}</div>;
   }
 
+  // Add connection status indicator to the render
   return (
     <div className="task-board">
-      <div className="board-header">
-        <div className="header-left">
-          <h1>Task Dashboard</h1>
-          <div className="view-toggle">
-            <button 
-              className={`toggle-btn ${viewMode === 'member' ? 'active' : ''}`}
-              onClick={() => setViewMode('member')}
-            >
-              Member View
-            </button>
-            <button 
-              className={`toggle-btn ${viewMode === 'task' ? 'active' : ''}`}
-              onClick={() => setViewMode('task')}
-            >
-              Task View
-            </button>
-          </div>
+      <div className="task-board-header">
+        <h1>Task Board</h1>
+        
+        {/* Connection status indicator */}
+        <div className={`connection-status ${isConnected ? 'connected' : 'disconnected'}`}>
+          <span className="status-dot"></span>
+          {isConnected ? 'Live Updates Active' : 'Connecting...'}
         </div>
+
+        {/* View toggle */}
+        <div className="view-toggle">
+          <button 
+            className={viewMode === 'member' ? 'active' : ''}
+            onClick={() => setViewMode('member')}
+          >
+            Member View
+          </button>
+          <button 
+            className={viewMode === 'task' ? 'active' : ''}
+            onClick={() => setViewMode('task')}
+          >
+            Task View
+          </button>
+        </div>
+
+        {/* Create task button */}
         <button 
-          className="create-task-button"
-          onClick={() => setShowCreateForm(!showCreateForm)}
+          className="create-task-btn"
+          onClick={() => setShowCreateForm(true)}
         >
-          {showCreateForm ? 'Cancel' : '+ Create New Task'}
+          + Create Task
         </button>
       </div>
       
@@ -242,6 +335,23 @@ const TaskBoard: React.FC = () => {
               </div>
             </div>
             
+            <div className="form-group">
+              <label htmlFor="member_emails">Member Emails</label>
+              <input
+                type="text"
+                id="member_emails"
+                placeholder="Enter email addresses separated by commas (e.g., user1@example.com, user2@example.com)"
+                value={memberEmailsInput}
+                onChange={(e) => setMemberEmailsInput(e.target.value)}
+                onBlur={() => {
+                  // Parse emails when user finishes typing (loses focus)
+                  const emails = memberEmailsInput.split(',').map(email => email.trim()).filter(email => email);
+                  setNewTask({...newTask, member_emails: emails});
+                }}
+              />
+              <small className="form-help-text">Separate multiple email addresses with commas</small>
+            </div>
+            
             <div className="form-actions">
               <button type="submit" className="submit-button">Create Task</button>
               <button 
@@ -272,7 +382,7 @@ const TaskBoard: React.FC = () => {
                   task={task} 
                   onDelete={handleDeleteTask}
                   onMemberStatusUpdate={viewMode === 'member' ? handleMemberStatusUpdate : undefined}
-                  onTaskUpdate={viewMode === 'task' ? handleTaskUpdate : undefined}
+                  onTaskUpdate={viewMode === 'task' ? handleTaskEdit : undefined}
                   viewMode={viewMode}
                 />
               ))}

@@ -45,6 +45,15 @@ export interface CreateTaskData {
   member_emails: string[];
 }
 
+// New interfaces for task note operations
+export interface CreateTaskNoteData {
+  text: string;
+}
+
+export interface UpdateTaskNoteData {
+  text?: string;
+}
+
 const API_BASE_URL = 'http://localhost:8001';
 
 class TaskService {
@@ -207,6 +216,74 @@ class TaskService {
     }
 
     return response.json();
+  }
+
+  // Task Note CRUD operations
+  async createTaskNote(taskId: number, noteData: CreateTaskNoteData): Promise<TaskNote> {
+    const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/notes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+      },
+      body: JSON.stringify(noteData)
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to create task note');
+    }
+
+    return response.json();
+  }
+
+  async getTaskNotes(taskId: number): Promise<TaskNote[]> {
+    const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/notes`, {
+      method: 'GET',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to fetch task notes');
+    }
+
+    return response.json();
+  }
+
+  async updateTaskNote(taskId: number, noteData: UpdateTaskNoteData): Promise<TaskNote> {
+    console.log('Updating note for task:', taskId, 'with data:', noteData);
+    
+    const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/notes`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+      },
+      body: JSON.stringify(noteData)
+    });
+
+    console.log('Update response status:', response.status);
+    console.log('Update response ok:', response.ok);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Update failed with response:', errorText);
+      throw new Error(`Failed to update task note: ${response.status} - ${errorText}`);
+    }
+
+    const result = await response.json();
+    console.log('Update successful, result:', result);
+    return result;
+  }
+
+  async deleteTaskNote(taskId: number): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/notes`, {
+      method: 'DELETE',
+      headers: this.getAuthHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to delete task note');
+    }
   }
 
   // Add the canEditTask method here

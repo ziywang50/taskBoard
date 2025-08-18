@@ -1,30 +1,20 @@
 from datetime import datetime
-import redis
-from redis import Redis  # Add this import
-import json
-import os
-from typing import List, Dict, Any  # Add this import
+from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 
 from database import get_db
-from models import Task as TaskModel, TaskMember as TaskMemberModel, User as UserModel
+from models import Task as TaskModel, TaskMember as TaskMemberModel, User as UserModel, TaskNote as TaskNoteModel
 from routers.auth import get_current_user
 from models import MemberRole, MemberStatus
-from schemas import TaskCreate, Task, TaskUpdate, TaskMemberStatusUpdate
+from schemas import TaskCreate, Task, TaskUpdate, TaskMemberStatusUpdate, TaskNoteCreate, TaskNoteUpdate, TaskNote
 from models import TaskStatus
-
+# Add WebSocket import
+from routers.websocket import notify_task_update
+from routers.websocket import manager
 # Create router
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
-
-# Redis client
-redis_client = redis.Redis(
-    host=os.getenv('REDIS_HOST', 'localhost'),
-    port=int(os.getenv('REDIS_PORT', 6379)),
-    db=int(os.getenv('REDIS_DB', 0)),
-    decode_responses=True
-)
 
 @router.post("/create", response_model=Task, status_code=status.HTTP_201_CREATED)
 async def create_task(
@@ -99,10 +89,11 @@ async def create_task(
     db.commit()
     db.refresh(db_task)
     
-    # Redis operations - only caching and pub/sub
-    try:
-        # Cache the task object for quick retrieval
-        task_dict = {
+    # Add WebSocket notification
+    await notify_task_update(
+        task_id=db_task.id,
+        update_type="created",
+        data={
             "id": db_task.id,
             "title": db_task.title,
             "description": db_task.description,
@@ -110,32 +101,10 @@ async def create_task(
             "start_time": db_task.start_time.isoformat() if db_task.start_time else None,
             "end_time": db_task.end_time.isoformat() if db_task.end_time else None,
             "created_at": db_task.created_at.isoformat(),
-            "action": "created",
             "created_by": current_user.username
-        }
-        
-        # Publish task_created event to tasks:updates Pub/Sub
-        # Include all affected users in the event
-        affected_users = [current_user.id]
-        if task_data.member_emails:
-            for member_email in task_data.member_emails:
-                member_user = db.query(UserModel).filter(UserModel.email == member_email).first()
-                if member_user:
-                    affected_users.append(member_user.id)
-        
-        event_data = {
-            'event': 'task_created',
-            'task_id': db_task.id,
-            'affected_users': affected_users,  # All users who should see this task
-            'status': 'todo',
-            'title': db_task.title
-        }
-        # Line 136 - CREATE task (change from tasks:updates to task:updates)
-        redis_client.publish('task:updates', json.dumps(event_data))
-        
-    except Exception as e:
-        # Log Redis error but don't fail the request
-        print(f"Redis error in create_task: {e}")
+        },
+        db=db
+    )
     
     return db_task
 
@@ -144,9 +113,9 @@ async def delete_task(
     task_id: int,
     current_user: UserModel = Depends(get_current_user),
     db: Session = Depends(get_db)
-) -> None:  # Changed from Dict[str, str] to None
+) -> None:
     """
-    Delete a task. Only the task leader (owner) or admin can delete.
+    Delete a task. Only team leaders or admins can delete tasks.
     """
     # Get the task
     task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
@@ -171,35 +140,45 @@ async def delete_task(
             detail="Only task leaders or admins can delete tasks"
         )
     
-    # Get all task members for Redis cleanup
-    task_members = db.query(TaskMemberModel).filter(
-        TaskMemberModel.task_id == task_id
-    ).all()
+    # Check if user has privilege (team leader or admin)
+    has_privilege = task_member.role == MemberRole.TEAM_LEADER or current_user.is_admin
     
-    # Get current task status from database for Redis cleanup
-    current_task_status = task.status.lower()  # e.g., "todo", "in_progress", "completed"
+    if not has_privilege:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only team leaders or admins can delete tasks"
+        )
     
-    # Delete the task from Postgres (cascade will handle members and notes)
+    # Capture task data AND members before deletion
+    task_title = task.title
+    task_members = db.query(TaskMemberModel).filter(TaskMemberModel.task_id == task_id).all()
+    member_user_ids = [member.user_id for member in task_members]
+    
+    # Make sure the deleter is included in notifications
+    if current_user.id not in member_user_ids:
+        member_user_ids.append(current_user.id)
+    
+    # Delete task members first (foreign key constraint)
+    db.query(TaskMemberModel).filter(TaskMemberModel.task_id == task_id).delete()
+    
+    # Delete the task
     db.delete(task)
     db.commit()
     
-    # Redis cleanup operations - only pub/sub for real-time updates
-    try:
-        # Publish task_deleted event to task_updates Pub/Sub
-        event_data = {
-            'event': 'task_deleted',
-            'task_id': task_id,
-            'affected_users': [member.user_id for member in task_members]
+    # Send notifications to all former members (including yourself)
+    message = {
+        "type": "task_update",
+        "update_type": "deleted",
+        "task_id": task_id,
+        "data": {
+            "id": task_id,
+            "title": task_title,
+            "deleted_by": current_user.username
         }
-        # Line 196 - DELETE task (change from task_updates to task:updates) 
-        redis_client.publish('task:updates', json.dumps(event_data))
-        
-    except Exception as e:
-        # Log Redis error but don't fail the request
-        print(f"Redis error in delete_task: {e}")
+    }
     
-    # Remove the return statement - 204 responses should have no body
-    # return {"message": "Task deleted successfully"}  # Remove this line
+    for user_id in member_user_ids:
+        await manager.send_personal_message(message, user_id)
 
 @router.get("/my-tasks", response_model=List[Task])
 async def get_my_tasks(
@@ -358,42 +337,21 @@ async def update_task(
     db.commit()
     db.refresh(task)
     
-    # Update Redis
-    try:
-        # Create task data for caching and pub/sub
-        task_dict = {
+    # Add WebSocket notification
+    await notify_task_update(
+        task_id=task.id,
+        update_type="updated",
+        data={
             "id": task.id,
             "title": task.title,
             "description": task.description,
             "status": task.status.value,
             "start_time": task.start_time.isoformat() if task.start_time else None,
             "end_time": task.end_time.isoformat() if task.end_time else None,
-            "created_at": task.created_at.isoformat(),
-            "action": "updated",
             "updated_by": current_user.username
-        }
-        
-        # Cache the task object (1 hour expiry)
-        redis_client.setex(f"task:{task.id}", 3600, json.dumps(task_dict))
-        
-        # Publish task update event for real-time updates
-        affected_users = [current_user.id]
-        if task_data.member_emails:
-            for member_email in task_data.member_emails:
-                member_user = db.query(UserModel).filter(UserModel.email == member_email).first()
-                if member_user:
-                    affected_users.append(member_user.id)
-        
-        event_data = {
-            'event': 'task_updated',
-            'task': task_dict,
-            'affected_users': affected_users
-        }
-        redis_client.publish('task_updates', json.dumps(event_data))
-        
-    except Exception as e:
-        # Log Redis error but don't fail the request
-        print(f"Redis error in update_task: {e}")
+        },
+        db=db
+    )
     
     return task
 
@@ -441,9 +399,7 @@ async def update_member_status(
     status_data: TaskMemberStatusUpdate,
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
-    # Remove: redis_client: Redis = Depends(get_redis)
 ):
-    # Use the global redis_client directly instead of the injected one
     """
     Update the current user's status for a specific task.
     Task status will be automatically calculated based on all member statuses.
@@ -476,42 +432,20 @@ async def update_member_status(
         db.commit()
         db.refresh(task)
         
-        # Update Redis cache
-        task_dict = {
-            "id": task.id,
-            "title": task.title,
-            "description": task.description,
-            "status": task.status.value,
-            "start_time": task.start_time.isoformat() if task.start_time else None,
-            "end_time": task.end_time.isoformat() if task.end_time else None,
-            "created_at": task.created_at.isoformat(),
-            "members": [
-                {
-                    "user_id": m.user_id,
-                    "role": m.role.value,
-                    "status": m.status.value,
-                    "user": {
-                        "id": m.user.id,
-                        "username": m.user.username,
-                        "email": m.user.email
-                    }
-                } for m in task.members
-            ]
-        }
-                
-        # Remove await - use synchronous methods
-        redis_client.setex(f"task:{task.id}", 3600, json.dumps(task_dict))
-        
-        # Publish update to all task members
-        affected_user_ids = [m.user_id for m in task.members]
-        for user_id in affected_user_ids:
-            redis_client.publish(
-                f"user:{user_id}:tasks",
-                json.dumps({
-                    "type": "task_updated",
-                    "task": task_dict
-                })
-            )
+        # Add WebSocket notification
+        await notify_task_update(
+            task_id=task.id,
+            update_type="member_status_changed",
+            data={
+                "id": task.id,
+                "title": task.title,
+                "status": task.status.value,
+                "member_id": current_user.id,
+                "member_status": status_data.status.value,
+                "updated_by": current_user.username
+            },
+            db=db
+        )
         
         return task
         
@@ -520,7 +454,7 @@ async def update_member_status(
         raise HTTPException(status_code=500, detail=f"Failed to update member status: {str(e)}")
 
 # Background job function for checking past due tasks
-def check_past_due_tasks(db: Session, redis_client: Redis):
+def check_past_due_tasks(db: Session):
     """
     Background job to check and update past due tasks.
     This should be called periodically (e.g., every hour).
@@ -550,39 +484,6 @@ def check_past_due_tasks(db: Session, redis_client: Redis):
             # Update Redis cache and notify users for each updated task
             for task in updated_tasks:
                 db.refresh(task)
-                
-                task_dict = {
-                    "id": task.id,
-                    "title": task.title,
-                    "description": task.description,
-                    "status": task.status.value,
-                    "start_time": task.start_time.isoformat() if task.start_time else None,
-                    "end_time": task.end_time.isoformat() if task.end_time else None,
-                    "created_at": task.created_at.isoformat(),
-                    "members": [
-                        {
-                            "user_id": m.user_id,
-                            "role": m.role.value,
-                            "status": m.status.value,
-                            "user": {
-                                "id": m.user.id,
-                                "username": m.user.username,
-                                "email": m.user.email
-                            }
-                        } for m in task.members
-                    ]
-                }
-                
-                # Notify all task members
-                affected_user_ids = [m.user_id for m in task.members]
-                for user_id in affected_user_ids:
-                    redis_client.publish(
-                        f"user:{user_id}:tasks",
-                        json.dumps({
-                            "type": "task_updated",
-                            "task": task_dict
-                        })
-                    )
                         
         except Exception as e:
             db.rollback()
@@ -624,3 +525,196 @@ async def can_edit_task(
         "can_edit": can_edit,
         "reason": "admin" if current_user.is_admin else "team_leader" if task_member else "no_permission"
     }
+
+# Task Notes CRUD Endpoints
+
+@router.post("/{task_id}/notes", response_model=TaskNote, status_code=status.HTTP_201_CREATED)
+async def create_task_note(
+    task_id: int,
+    note_data: TaskNoteCreate,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> TaskNote:
+    """
+    Create a new note for a task. Only task members can create notes.
+    """
+    # Check if task exists
+    task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+    
+    # Check if user is a member of the task
+    task_member = db.query(TaskMemberModel).filter(
+        and_(
+            TaskMemberModel.task_id == task_id,
+            TaskMemberModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not task_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only task members can create notes"
+        )
+    
+    # Create the note
+    note = TaskNoteModel(
+        task_id=task_id,
+        user_id=current_user.id,
+        text=note_data.text
+    )
+    
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    
+    return note
+
+@router.get("/{task_id}/notes", response_model=List[TaskNote])
+async def get_task_notes(
+    task_id: int,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> List[TaskNote]:
+    """
+    Get all notes for a task. Only task members can view notes.
+    """
+    # Check if task exists
+    task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+    
+    # Check if user is a member of the task
+    task_member = db.query(TaskMemberModel).filter(
+        and_(
+            TaskMemberModel.task_id == task_id,
+            TaskMemberModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not task_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only task members can view notes"
+        )
+    
+    # Get all notes for the task
+    notes = db.query(TaskNoteModel).filter(
+        TaskNoteModel.task_id == task_id
+    ).order_by(TaskNoteModel.created_at.desc()).all()
+    
+    return notes
+
+@router.put("/{task_id}/notes", response_model=TaskNote)
+async def update_task_note(
+    task_id: int,
+    note_data: TaskNoteUpdate,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> TaskNote:
+    """
+    Update the current user's note for a task. Creates a new note if none exists.
+    """
+    # Check if task exists
+    task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+    
+    # Check if user is a member of the task
+    task_member = db.query(TaskMemberModel).filter(
+        and_(
+            TaskMemberModel.task_id == task_id,
+            TaskMemberModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not task_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only task members can update notes"
+        )
+    
+    # Find the user's existing note for this task
+    note = db.query(TaskNoteModel).filter(
+        and_(
+            TaskNoteModel.task_id == task_id,
+            TaskNoteModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if note:
+        # Update existing note
+        if note_data.text is not None:
+            note.text = note_data.text
+        db.commit()
+        db.refresh(note)
+    else:
+        # Create new note if none exists
+        note = TaskNoteModel(
+            task_id=task_id,
+            user_id=current_user.id,
+            text=note_data.text or ""
+        )
+        db.add(note)
+        db.commit()
+        db.refresh(note)
+    
+    return note
+
+@router.delete("/{task_id}/notes", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_task_note(
+    task_id: int,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> None:
+    """
+    Delete the current user's note for a task.
+    """
+    # Check if task exists
+    task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+    
+    # Check if user is a member of the task
+    task_member = db.query(TaskMemberModel).filter(
+        and_(
+            TaskMemberModel.task_id == task_id,
+            TaskMemberModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not task_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only task members can delete notes"
+        )
+    
+    # Find the user's note for this task
+    note = db.query(TaskNoteModel).filter(
+        and_(
+            TaskNoteModel.task_id == task_id,
+            TaskNoteModel.user_id == current_user.id
+        )
+    ).first()
+    
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No note found for this task"
+        )
+    
+    # Delete the note
+    db.delete(note)
+    db.commit()
