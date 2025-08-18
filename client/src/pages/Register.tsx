@@ -38,7 +38,7 @@ const Register: React.FC = () => {
         password,
         is_admin: false // Default to false for regular users
       });
-      navigate('/dashboard'); // Redirect to dashboard after successful registration
+      navigate('/login'); // Changed from '/dashboard' to '/login'
     } catch (err) {
       console.error('Registration error:', err);
       
