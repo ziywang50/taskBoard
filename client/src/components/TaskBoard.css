@@ -573,3 +573,45 @@
   flex-wrap: wrap;
   gap: 1rem;
 }
+
+/* Drag and Drop Styles */
+.draggable-task {
+  cursor: grab;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.draggable-task:active {
+  cursor: grabbing;
+}
+
+.draggable-task.dragging {
+  transform: rotate(2deg) scale(1.05);
+  box-shadow: 0 8px 16px rgba(0,0,0,0.3);
+  z-index: 1000;
+}
+
+.column-content {
+  min-height: 100px;
+  transition: background-color 0.3s ease;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.column-content:hover {
+  background-color: #f8f9fa;
+}
+
+/* Enhanced visual feedback for member view */
+.members-view .draggable-task:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+}
+
+/* Drop zone styling */
+.kanban-column {
+  transition: all 0.3s ease;
+}
+
+.kanban-column:hover {
+  background-color: #fafafa;
+}

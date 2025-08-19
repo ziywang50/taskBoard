@@ -2,9 +2,143 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Task, taskService, CreateTaskData } from '../services/taskService';
 import TaskCard from '../components/TaskCard';
 import { useWebSocket } from '../contexts/WebSocketContext';
+import {
+  DndContext,
+  closestCenter,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  DragEndEvent,
+  useDroppable,
+  useDraggable, // Add this import
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import {
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import './TaskBoard.css';
 
 type ViewMode = 'member' | 'task';
+
+// Draggable Task Card Component
+interface DraggableTaskCardProps {
+  task: Task;
+  onDelete: (taskId: number) => Promise<void>;
+  onMemberStatusUpdate?: (taskId: number, status: string) => Promise<void>;
+  onTaskUpdate?: (taskId: number, updateData: any) => Promise<void>;
+  viewMode: ViewMode;
+}
+
+const DraggableTaskCard: React.FC<DraggableTaskCardProps> = (props) => {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    isDragging,
+  } = useDraggable({ id: props.task.id });
+
+  const style = {
+    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
+    opacity: isDragging ? 0.5 : 1,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      className={`draggable-task ${isDragging ? 'dragging' : ''}`}
+    >
+      {/* Dedicated drag handle */}
+      <div 
+        {...listeners}
+        className="drag-handle"
+        title="Drag to move task"
+      >
+        ⋮⋮
+      </div>
+      <TaskCard {...props} />
+    </div>
+  );
+};
+
+// Droppable Column Component
+interface DroppableColumnProps {
+  status: string;
+  title: string;
+  tasks: Task[];
+  onDelete: (taskId: number) => Promise<void>;
+  onMemberStatusUpdate?: (taskId: number, status: string) => Promise<void>;
+  onTaskUpdate?: (taskId: number, updateData: any) => Promise<void>;
+  viewMode: ViewMode;
+}
+
+// Add status-to-ID mapping constants at the top
+const STATUS_TO_DROP_ID = {
+  'incomplete': 1000,
+  'inprogress': 1001, 
+  'completed': 1002,
+  'todo': 2000,
+  'end': 2001,
+  'pastDue': 2002
+};
+
+const DROP_ID_TO_STATUS = {
+  1000: 'incomplete',
+  1001: 'inprogress',
+  1002: 'completed', 
+  2000: 'todo',
+  2001: 'end',
+  2002: 'pastDue'
+};
+
+const DroppableColumn: React.FC<DroppableColumnProps> = ({
+  status,
+  title,
+  tasks,
+  onDelete,
+  onMemberStatusUpdate,
+  onTaskUpdate,
+  viewMode,
+}) => {
+  const { setNodeRef } = useDroppable({
+    id: STATUS_TO_DROP_ID[status as keyof typeof STATUS_TO_DROP_ID], // Use static number ID
+  });
+
+  return (
+    <div className="kanban-column">
+      <div className="column-header">
+        <h3>{title}</h3>
+        <span className="task-count">{tasks.length}</span>
+      </div>
+      <SortableContext items={tasks.map(task => task.id)} strategy={verticalListSortingStrategy}>
+        <div ref={setNodeRef} className="column-content">
+          {tasks.map(task => (
+            <DraggableTaskCard
+              key={task.id}
+              task={task}
+              onDelete={onDelete}
+              onMemberStatusUpdate={onMemberStatusUpdate}
+              onTaskUpdate={onTaskUpdate}
+              viewMode={viewMode}
+            />
+          ))}
+          {tasks.length === 0 && (
+            <div className="empty-column">No tasks</div>
+          )}
+        </div>
+      </SortableContext>
+    </div>
+  );
+};
 
 const TaskBoard: React.FC = () => {
   const [viewMode, setViewMode] = useState<ViewMode>('member');
@@ -14,15 +148,7 @@ const TaskBoard: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  
-  // WebSocket integration
-  const { isConnected, on, off } = useWebSocket();
-  
-  // Simplified form state - no member management
-  // Add this new state near the other useState declarations (around line 16)
   const [memberEmailsInput, setMemberEmailsInput] = useState('');
-
-  // Update the newTask initialization to remove member_emails from direct input
   const [newTask, setNewTask] = useState<CreateTaskData>({
     title: '',
     description: '',
@@ -30,6 +156,17 @@ const TaskBoard: React.FC = () => {
     end_time: '',
     member_emails: []
   });
+
+  // WebSocket integration
+  const { isConnected, on, off } = useWebSocket();
+
+  // Drag and drop sensors
+  const sensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    })
+  );
 
   // WebSocket event handlers
   const handleTaskUpdate = useCallback((data: any) => {
@@ -170,10 +307,40 @@ const TaskBoard: React.FC = () => {
     }
   };
 
+  const handleDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event;
+
+    if (!over || viewMode !== 'member') {
+      return;
+    }
+
+    const taskId = active.id as number;
+    const sourceStatus = findTaskStatus(taskId);
+    
+    const targetStatus = DROP_ID_TO_STATUS[over.id as keyof typeof DROP_ID_TO_STATUS];
+
+    if (sourceStatus !== targetStatus) {
+      try {
+        await handleMemberStatusUpdate(taskId, targetStatus);
+      } catch (error) {
+        console.error('Error updating member status via drag-and-drop:', error);
+      }
+    }
+  };
+
+  // Helper function to find which status column a task belongs to
+  const findTaskStatus = (taskId: number): string => {
+    for (const [status, tasks] of Object.entries(tasksByMemberStatus)) {
+      if (tasks.some(task => task.id === taskId)) {
+        return status;
+      }
+    }
+    return 'incomplete';
+  };
+
   const handleDeleteTask = async (taskId: number) => {
     try {
       await taskService.deleteTask(taskId);
-      // Note: WebSocket will handle the live update
     } catch (err) {
       console.error('Error deleting task:', err);
       alert('Failed to delete task');
@@ -183,10 +350,18 @@ const TaskBoard: React.FC = () => {
   const handleMemberStatusUpdate = async (taskId: number, status: string) => {
     try {
       await taskService.updateMemberStatus(taskId, status);
-      // Note: WebSocket will handle the live update
     } catch (err) {
       console.error('Error updating member status:', err);
       alert('Failed to update member status');
+    }
+  };
+
+  const handleTaskEdit = async (taskId: number, updateData: any) => {
+    try {
+      await taskService.updateTask(taskId, updateData);
+    } catch (err) {
+      console.error('Error updating task:', err);
+      alert('Failed to update task');
     }
   };
 
@@ -208,6 +383,7 @@ const TaskBoard: React.FC = () => {
       }
     }
   };
+
   const getStatusColumns = (mode: ViewMode) => {
     return mode === 'member' 
       ? ['incomplete', 'inprogress', 'completed']
@@ -222,16 +398,6 @@ const TaskBoard: React.FC = () => {
     }
   };
 
-  const handleTaskEdit = async (taskId: number, updateData: any) => {
-    try {
-      await taskService.updateTask(taskId, updateData);
-      // Note: WebSocket will handle the live update
-    } catch (error) {
-      console.error('Error updating task:', error);
-      setError('Failed to update task');
-    }
-  };
-
   if (loading) {
     return <div className="loading">Loading tasks...</div>;
   }
@@ -240,159 +406,148 @@ const TaskBoard: React.FC = () => {
     return <div className="error">{error}</div>;
   }
 
-  // Add connection status indicator to the render
   return (
-    <div className="task-board">
-      <div className="task-board-header">
-        <h1>Task Board</h1>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragEnd={handleDragEnd}
+    >
+      <div className="task-board">
+        <div className="task-board-header">
+          <h1>Task Board</h1>
+          
+          <div className={`connection-status ${isConnected ? 'connected' : 'disconnected'}`}>
+            <span className="status-dot"></span>
+            {isConnected ? 'Live Updates Active' : 'Connecting...'}
+          </div>
+
+          <div className="view-toggle">
+            <button 
+              className={`toggle-btn ${viewMode === 'member' ? 'active' : ''}`}
+              onClick={() => setViewMode('member')}
+            >
+              My Tasks
+            </button>
+            <button 
+              className={`toggle-btn ${viewMode === 'task' ? 'active' : ''}`}
+              onClick={() => setViewMode('task')}
+            >
+              All Tasks
+            </button>
+          </div>
+
+          <button 
+            className="create-task-btn"
+            onClick={() => setShowCreateForm(true)}
+          >
+            + Create Task
+          </button>
+        </div>
         
-        {/* Connection status indicator */}
-        <div className={`connection-status ${isConnected ? 'connected' : 'disconnected'}`}>
-          <span className="status-dot"></span>
-          {isConnected ? 'Live Updates Active' : 'Connecting...'}
+        <div className="view-description">
+          {viewMode === 'member' ? (
+            <p>Showing tasks where you are a member, organized by your completion status</p>
+          ) : (
+            <p>Showing all tasks organized by overall task status</p>
+          )}
         </div>
-
-        {/* View toggle */}
-        <div className="view-toggle">
-          <button 
-            className={viewMode === 'member' ? 'active' : ''}
-            onClick={() => setViewMode('member')}
-          >
-            Member View
-          </button>
-          <button 
-            className={viewMode === 'task' ? 'active' : ''}
-            onClick={() => setViewMode('task')}
-          >
-            Task View
-          </button>
-        </div>
-
-        {/* Create task button */}
-        <button 
-          className="create-task-btn"
-          onClick={() => setShowCreateForm(true)}
-        >
-          + Create Task
-        </button>
-      </div>
-      
-      <div className="view-description">
-        {viewMode === 'member' ? (
-          <p>Showing tasks where you are a member, organized by your completion status</p>
-        ) : (
-          <p>Showing all tasks organized by overall task status</p>
-        )}
-      </div>
-      
-      {showCreateForm && (
-        <div className="create-task-form-container">
-          <form className="create-task-form" onSubmit={handleCreateTask}>
-            <h2>Create New Task</h2>
-            {formError && <div className="form-error">{formError}</div>}
-            
-            <div className="form-group">
-              <label htmlFor="title">Title *</label>
-              <input
-                type="text"
-                id="title"
-                value={newTask.title}
-                onChange={(e) => setNewTask({...newTask, title: e.target.value})}
-                required
-              />
-            </div>
-            
-            <div className="form-group">
-              <label htmlFor="description">Description</label>
-              <textarea
-                id="description"
-                value={newTask.description}
-                onChange={(e) => setNewTask({...newTask, description: e.target.value})}
-                rows={3}
-              />
-            </div>
-            
-            <div className="form-row">
+        
+        {showCreateForm && (
+          <div className="create-task-form-container">
+            <form className="create-task-form" onSubmit={handleCreateTask}>
+              <h2>Create New Task</h2>
+              {formError && <div className="form-error">{formError}</div>}
+              
               <div className="form-group">
-                <label htmlFor="start_time">Start Date</label>
+                <label htmlFor="title">Title *</label>
                 <input
-                  type="datetime-local"
-                  id="start_time"
-                  value={newTask.start_time}
-                  onChange={(e) => setNewTask({...newTask, start_time: e.target.value})}
+                  type="text"
+                  id="title"
+                  value={newTask.title}
+                  onChange={(e) => setNewTask({...newTask, title: e.target.value})}
+                  required
                 />
               </div>
               
               <div className="form-group">
-                <label htmlFor="end_time">End Date</label>
-                <input
-                  type="datetime-local"
-                  id="end_time"
-                  value={newTask.end_time}
-                  onChange={(e) => setNewTask({...newTask, end_time: e.target.value})}
+                <label htmlFor="description">Description</label>
+                <textarea
+                  id="description"
+                  value={newTask.description}
+                  onChange={(e) => setNewTask({...newTask, description: e.target.value})}
+                  rows={3}
                 />
               </div>
-            </div>
-            
-            <div className="form-group">
-              <label htmlFor="member_emails">Member Emails</label>
-              <input
-                type="text"
-                id="member_emails"
-                placeholder="Enter email addresses separated by commas (e.g., user1@example.com, user2@example.com)"
-                value={memberEmailsInput}
-                onChange={(e) => setMemberEmailsInput(e.target.value)}
-                onBlur={() => {
-                  // Parse emails when user finishes typing (loses focus)
-                  const emails = memberEmailsInput.split(',').map(email => email.trim()).filter(email => email);
-                  setNewTask({...newTask, member_emails: emails});
-                }}
-              />
-              <small className="form-help-text">Separate multiple email addresses with commas</small>
-            </div>
-            
-            <div className="form-actions">
-              <button type="submit" className="submit-button">Create Task</button>
-              <button 
-                type="button" 
-                className="cancel-button"
-                onClick={() => setShowCreateForm(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-      
-      <div className="kanban-board">
-        {getStatusColumns(viewMode).map(status => (
-          <div key={status} className="kanban-column">
-            <div className="column-header">
-              <h3>{getColumnTitle(status, viewMode)}</h3>
-              <span className="task-count">
-                {getCurrentTasks(status).length}
-              </span>
-            </div>
-            <div className="column-content">
-              {getCurrentTasks(status).map(task => (
-                <TaskCard 
-                  key={task.id} 
-                  task={task} 
-                  onDelete={handleDeleteTask}
-                  onMemberStatusUpdate={viewMode === 'member' ? handleMemberStatusUpdate : undefined}
-                  onTaskUpdate={viewMode === 'task' ? handleTaskEdit : undefined}
-                  viewMode={viewMode}
+              
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="start_time">Start Date</label>
+                  <input
+                    type="datetime-local"
+                    id="start_time"
+                    value={newTask.start_time}
+                    onChange={(e) => setNewTask({...newTask, start_time: e.target.value})}
+                  />
+                </div>
+                
+                <div className="form-group">
+                  <label htmlFor="end_time">End Date</label>
+                  <input
+                    type="datetime-local"
+                    id="end_time"
+                    value={newTask.end_time}
+                    onChange={(e) => setNewTask({...newTask, end_time: e.target.value})}
+                  />
+                </div>
+              </div>
+              
+              <div className="form-group">
+                <label htmlFor="member_emails">Member Emails</label>
+                <input
+                  type="text"
+                  id="member_emails"
+                  placeholder="Enter email addresses separated by commas (e.g., user1@example.com, user2@example.com)"
+                  value={memberEmailsInput}
+                  onChange={(e) => setMemberEmailsInput(e.target.value)}
+                  onBlur={() => {
+                    // Parse emails when user finishes typing (loses focus)
+                    const emails = memberEmailsInput.split(',').map(email => email.trim()).filter(email => email);
+                    setNewTask({...newTask, member_emails: emails});
+                  }}
                 />
-              ))}
-              {getCurrentTasks(status).length === 0 && (
-                <div className="empty-column">No tasks</div>
-              )}
-            </div>
+                <small className="form-help-text">Separate multiple email addresses with commas</small>
+              </div>
+              
+              <div className="form-actions">
+                <button type="submit" className="submit-button">Create Task</button>
+                <button 
+                  type="button" 
+                  className="cancel-button"
+                  onClick={() => setShowCreateForm(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
           </div>
-        ))}
+        )}
+        
+        <div className="kanban-board">
+          {getStatusColumns(viewMode).map(status => (
+            <DroppableColumn
+              key={status}
+              status={status}
+              title={getColumnTitle(status, viewMode)}
+              tasks={getCurrentTasks(status)}
+              onDelete={handleDeleteTask}
+              onMemberStatusUpdate={viewMode === 'member' ? handleMemberStatusUpdate : undefined}
+              onTaskUpdate={viewMode === 'task' ? handleTaskEdit : undefined}
+              viewMode={viewMode}
+            />
+          ))}
+        </div>
       </div>
-    </div>
+    </DndContext>
   );
 };
 

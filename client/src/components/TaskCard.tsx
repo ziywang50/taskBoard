@@ -181,6 +181,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
 
   const getCurrentMemberStatus = () => {
     const currentMember = task.members?.find(member => member.user);
+    console.log(currentMember?.status || 'incomplete');
     return currentMember?.status || 'incomplete';
   };
 

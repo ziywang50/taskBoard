@@ -1,5 +1,7 @@
 # Task Board
 
+> **Note:** This branch includes an optional drag and drop function for moving tasks between status columns in member view.
+
 A simple task management app where teams can create tasks, track progress, and leave notes.
 
 ## What it does
